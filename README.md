@@ -5,23 +5,59 @@ An AI-powered study assistant. Upload any PDF and ask questions — the AI answe
 ## Tech Stack
 | Layer | Tech |
 |-------|------|
-| **LLM** | Google Gemini 1.5 Flash |
-| **Embeddings** | `sentence-transformers` (all-MiniLM-L6-v2) |
-| **Vector DB** | ChromaDB (local, persistent) |
-| **Backend** | FastAPI + Python |
+| **LLM** | Google Gemini (`gemini-3.5-flash-lite`) via `google-genai` |
+| **Embeddings** | `sentence-transformers` (`all-MiniLM-L6-v2`) |
+| **Vector Search** | Local NumPy cosine similarity (`vector_store.json`) |
+| **PDF Parsing** | PyMuPDF |
+| **Backend** | FastAPI + Uvicorn (Python) |
 | **Frontend** | React + Vite |
+
+---
+
+## Project Structure
+```text
+├── .gitignore
+├── README.md
+├── start_backend.ps1
+├── start_frontend.ps1
+└── studygpt/
+    ├── backend/
+    │   ├── .env.example
+    │   ├── main.py
+    │   └── requirements.txt
+    └── frontend/
+        ├── index.html
+        ├── package.json
+        ├── vite.config.js
+        ├── public/
+        └── src/
+```
 
 ---
 
 ## Setup
 
-### 1. Get a Gemini API Key
-Go to [Google AI Studio](https://aistudio.google.com/app/apikey) → **Create API Key**.
+### 1. Install Dependencies
 
-### 2. Add the key to `.env`
-Edit `studygpt/backend/.env`:
+**Backend:**
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r studygpt\backend\requirements.txt
 ```
+
+**Frontend:**
+```powershell
+cd studygpt\frontend
+npm install
+```
+
+### 2. Configure Gemini API Key
+1. Go to [Google AI Studio](https://aistudio.google.com/app/apikey) → **Create API Key**.
+2. Copy `studygpt/backend/.env.example` to `studygpt/backend/.env` and add your key:
+```env
 GEMINI_API_KEY=your_actual_key_here
+HF_HUB_DISABLE_SYMLINKS_WARNING=1
 ```
 
 ### 3. Run the Backend
@@ -40,16 +76,10 @@ Open **another** PowerShell terminal in the project root:
 
 ---
 
-## Usage
-1. **Upload a PDF** using the sidebar button
-2. Click the document to focus on it (or leave unselected to search all docs)
-3. **Type your question** and hit Send
-4. StudyGPT answers using only your document content
-
 ## API Endpoints
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/upload` | Upload a PDF |
+| `POST` | `/upload` | Upload and index a PDF |
 | `GET` | `/documents` | List indexed documents |
 | `DELETE` | `/documents/{id}` | Remove a document |
 | `POST` | `/chat` | Ask a question |

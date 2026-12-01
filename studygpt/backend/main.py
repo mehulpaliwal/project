@@ -14,12 +14,13 @@ import numpy as np
 from sentence_transformers import SentenceTransformer
 from google import genai as google_genai
 
-load_dotenv()
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
 
 # ─── Config ───────────────────────────────────────────────────────────────────
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-UPLOAD_DIR = Path("uploads")
-VECTOR_STORE_PATH = Path("vector_store.json")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+UPLOAD_DIR = BASE_DIR / "uploads"
+VECTOR_STORE_PATH = BASE_DIR / "vector_store.json"
 UPLOAD_DIR.mkdir(exist_ok=True)
 
 # ─── Load embedding model (downloads ~90 MB on first run) ────────────────────
@@ -30,6 +31,7 @@ print("Embedding model ready ✅")
 # ─── Pure-Python persistent vector store ─────────────────────────────────────
 # Format: { "chunks": [ { "id", "file_id", "filename", "page", "text", "embedding": [...] } ] }
 
+
 def load_store() -> list[dict]:
     if VECTOR_STORE_PATH.exists():
         with open(VECTOR_STORE_PATH, "r", encoding="utf-8") as f:
@@ -37,11 +39,12 @@ def load_store() -> list[dict]:
         return data.get("chunks", [])
     return []
 
+
 def save_store(chunks: list[dict]):
     with open(VECTOR_STORE_PATH, "w", encoding="utf-8") as f:
         json.dump({"chunks": chunks}, f)
 
-# In-memory index (loaded at startup)
+
 vector_index: list[dict] = load_store()
 
 # ─── FastAPI app ──────────────────────────────────────────────────────────────
@@ -58,12 +61,12 @@ app.add_middleware(
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 def extract_text_from_pdf(pdf_path: Path) -> list[dict]:
-    doc = fitz.open(str(pdf_path))
     pages = []
-    for i, page in enumerate(doc):
-        text = page.get_text().strip()
-        if text:
-            pages.append({"page": i + 1, "text": text})
+    with fitz.open(str(pdf_path)) as doc:
+        for i, page in enumerate(doc):
+            text = page.get_text().strip()
+            if text:
+                pages.append({"page": i + 1, "text": text})
     return pages
 
 
@@ -74,6 +77,8 @@ def chunk_text(text: str, chunk_size: int = 400, overlap: int = 60) -> list[str]
     while start < len(words):
         end = min(start + chunk_size, len(words))
         chunks.append(" ".join(words[start:end]))
+        if end == len(words):
+            break
         start += chunk_size - overlap
     return chunks
 
@@ -112,7 +117,6 @@ def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def retrieve_context(query: str, file_id: str | None = None, top_k: int = 5) -> str:
-    global vector_index
     if not vector_index:
         return ""
 
@@ -129,7 +133,7 @@ def retrieve_context(query: str, file_id: str | None = None, top_k: int = 5) -> 
     top = scored[:top_k]
 
     parts = []
-    for score, chunk in top:
+    for _, chunk in top:
         parts.append(f"[{chunk['filename']} — Page {chunk['page']}]\n{chunk['text']}")
     return "\n\n---\n\n".join(parts)
 
@@ -148,7 +152,7 @@ def ask_gemini(context: str, question: str) -> str:
         model="gemini-3.5-flash-lite",
         contents=prompt,
     )
-    return response.text.strip()
+    return (response.text or "").strip() or "No response generated."
 
 
 # ─── Routes ───────────────────────────────────────────────────────────────────
@@ -160,7 +164,7 @@ async def root():
 
 @app.post("/upload")
 async def upload_pdf(file: UploadFile = File(...)):
-    if not file.filename.lower().endswith(".pdf"):
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported.")
 
     file_id = str(uuid.uuid4())
@@ -171,6 +175,7 @@ async def upload_pdf(file: UploadFile = File(...)):
 
     pages = extract_text_from_pdf(save_path)
     if not pages:
+        save_path.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail="Could not extract text from PDF.")
 
     embed_document(file_id, file.filename, pages)
@@ -185,7 +190,6 @@ async def upload_pdf(file: UploadFile = File(...)):
 
 @app.get("/documents")
 async def list_documents():
-    global vector_index
     seen = {}
     for chunk in vector_index:
         fid = chunk.get("file_id")
@@ -204,8 +208,7 @@ async def delete_document(file_id: str):
     save_store(vector_index)
 
     pdf_path = UPLOAD_DIR / f"{file_id}.pdf"
-    if pdf_path.exists():
-        pdf_path.unlink()
+    pdf_path.unlink(missing_ok=True)
 
     return {"message": f"Document {file_id} deleted successfully."}
 
@@ -217,7 +220,7 @@ class ChatRequest(BaseModel):
 
 @app.post("/chat")
 async def chat(req: ChatRequest):
-    if not GEMINI_API_KEY:
+    if not GEMINI_API_KEY or GEMINI_API_KEY == "your_gemini_api_key_here":
         raise HTTPException(
             status_code=503,
             detail="Gemini API key not configured. Set GEMINI_API_KEY in .env",
@@ -230,7 +233,11 @@ async def chat(req: ChatRequest):
             "context_used": False,
         }
 
-    answer = ask_gemini(context, req.question)
+    try:
+        answer = ask_gemini(context, req.question)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Gemini API error: {exc}") from exc
+
     return {"answer": answer, "context_used": True}
 
 
@@ -238,7 +245,7 @@ async def chat(req: ChatRequest):
 async def health():
     return {
         "status": "ok",
-        "gemini_configured": bool(GEMINI_API_KEY),
+        "gemini_configured": bool(GEMINI_API_KEY and GEMINI_API_KEY != "your_gemini_api_key_here"),
         "documents_indexed": len(set(c["file_id"] for c in vector_index)),
         "total_chunks": len(vector_index),
     }

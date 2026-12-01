@@ -14,6 +14,7 @@ uploads/
 chroma_db/
 vector_store.json
 *.pdf
+startup_*.txt
 
 # Environment
 .env
@@ -25,6 +26,3 @@ vector_store.json
 # OS
 Thumbs.db
 .DS_Store
-
-# Old nested dirs
-studygpt/backend/studygpt/

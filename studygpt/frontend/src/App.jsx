@@ -24,10 +24,24 @@ function App() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
+  async function parseResponse(res, fallbackMsg) {
+    const text = await res.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { detail: text || fallbackMsg };
+    }
+    if (!res.ok) {
+      throw new Error(data.detail || fallbackMsg);
+    }
+    return data;
+  }
+
   async function fetchDocuments() {
     try {
       const res = await fetch(`${API}/documents`);
-      const data = await res.json();
+      const data = await parseResponse(res, "Failed to load documents");
       setDocuments(data.documents || []);
     } catch {
       /* ignore */
@@ -43,8 +57,7 @@ function App() {
     formData.append("file", file);
     try {
       const res = await fetch(`${API}/upload`, { method: "POST", body: formData });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Upload failed");
+      const data = await parseResponse(res, "Upload failed");
       await fetchDocuments();
       setSelectedDoc(data.file_id);
       setMessages([{ role: "system", text: data.message }]);
@@ -57,12 +70,17 @@ function App() {
   }
 
   async function handleDelete(fileId) {
-    await fetch(`${API}/documents/${fileId}`, { method: "DELETE" });
-    if (selectedDoc === fileId) {
-      setSelectedDoc(null);
-      setMessages([]);
+    try {
+      const res = await fetch(`${API}/documents/${fileId}`, { method: "DELETE" });
+      await parseResponse(res, "Delete failed");
+      if (selectedDoc === fileId) {
+        setSelectedDoc(null);
+        setMessages([]);
+      }
+      await fetchDocuments();
+    } catch (err) {
+      setUploadError(err.message);
     }
-    await fetchDocuments();
   }
 
   async function handleSend(e) {
@@ -79,8 +97,7 @@ function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: q, file_id: selectedDoc }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Error from server");
+      const data = await parseResponse(res, "Error from server");
       setMessages((prev) => [...prev, { role: "assistant", text: data.answer }]);
     } catch (err) {
       setMessages((prev) => [
