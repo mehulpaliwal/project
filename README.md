@@ -6,7 +6,7 @@ An AI-powered study assistant. Upload any PDF and ask questions — the AI answe
 | Layer | Tech |
 |-------|------|
 | **LLM** | Google Gemini (`gemini-3.5-flash-lite`) via `google-genai` |
-| **Embeddings** | `sentence-transformers` (`all-MiniLM-L6-v2`) |
+| **Embeddings** | Google Gemini (`gemini-embedding-001`) via `google-genai` |
 | **Vector Search** | Local NumPy cosine similarity (`vector_store.json`) |
 | **PDF Parsing** | PyMuPDF |
 | **Backend** | FastAPI + Uvicorn (Python) |

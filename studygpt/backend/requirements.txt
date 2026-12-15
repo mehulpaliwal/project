@@ -1,8 +1,6 @@
 fastapi
-uvicorn[standard]
+uvicorn
 python-multipart
 pymupdf
-sentence-transformers
 google-genai
 python-dotenv
-numpy

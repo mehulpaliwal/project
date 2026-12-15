@@ -1,38 +1,34 @@
-import os
 import json
+import math
+import os
 import shutil
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, FastAPI, UploadFile, File, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from dotenv import load_dotenv
-
 import pymupdf as fitz  # PyMuPDF
-import numpy as np
-from sentence_transformers import SentenceTransformer
+from dotenv import load_dotenv
+from fastapi import APIRouter, FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from google import genai as google_genai
+from google.genai import types
+from pydantic import BaseModel
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
 IS_VERCEL = bool(os.getenv("VERCEL"))
-if IS_VERCEL:
-    os.environ.setdefault("HF_HOME", "/tmp/hf_cache")
-    os.environ.setdefault("SENTENCE_TRANSFORMERS_HOME", "/tmp/st_cache")
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+EMBEDDING_MODEL = "gemini-embedding-001"
+EMBEDDING_DIMS = 768
+LLM_MODEL = "gemini-3.5-flash-lite"
+
 DATA_DIR = Path("/tmp/studygpt") if IS_VERCEL else BASE_DIR
 UPLOAD_DIR = DATA_DIR / "uploads"
 VECTOR_STORE_PATH = DATA_DIR / "vector_store.json"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
-# ─── Load embedding model (downloads ~90 MB on first run) ────────────────────
-print("Loading embedding model…")
-embedder = SentenceTransformer("all-MiniLM-L6-v2")
-print("Embedding model ready ✅")
 
 # ─── Pure-Python persistent vector store ─────────────────────────────────────
 # Format: { "chunks": [ { "id", "file_id", "filename", "page", "text", "embedding": [...] } ] }
@@ -66,6 +62,19 @@ app.add_middleware(
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
+def is_gemini_configured() -> bool:
+    return bool(GEMINI_API_KEY and GEMINI_API_KEY != "your_gemini_api_key_here")
+
+
+def get_genai_client() -> google_genai.Client:
+    if not is_gemini_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Gemini API key not configured. Set GEMINI_API_KEY in environment variables.",
+        )
+    return google_genai.Client(api_key=GEMINI_API_KEY)
+
+
 def extract_text_from_pdf(pdf_path: Path) -> list[dict]:
     pages = []
     with fitz.open(str(pdf_path)) as doc:
@@ -89,6 +98,21 @@ def chunk_text(text: str, chunk_size: int = 400, overlap: int = 60) -> list[str]
     return chunks
 
 
+def embed_texts(texts: list[str]) -> list[list[float]]:
+    client = get_genai_client()
+    all_embeddings: list[list[float]] = []
+    batch_size = 50
+    for i in range(0, len(texts), batch_size):
+        batch = texts[i : i + batch_size]
+        res = client.models.embed_content(
+            model=EMBEDDING_MODEL,
+            contents=batch,
+            config=types.EmbedContentConfig(output_dimensionality=EMBEDDING_DIMS),
+        )
+        all_embeddings.extend(list(item.values) for item in res.embeddings)
+    return all_embeddings
+
+
 def embed_document(file_id: str, filename: str, pages: list[dict]):
     global vector_index
     new_chunks = []
@@ -109,7 +133,7 @@ def embed_document(file_id: str, filename: str, pages: list[dict]):
     if not all_texts:
         return
 
-    embeddings = embedder.encode(all_texts, show_progress_bar=False).tolist()
+    embeddings = embed_texts(all_texts)
     for meta, emb in zip(metas, embeddings):
         meta["embedding"] = emb
         new_chunks.append(meta)
@@ -118,8 +142,11 @@ def embed_document(file_id: str, filename: str, pages: list[dict]):
     save_store(vector_index)
 
 
-def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
-    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9))
+def cosine_similarity(a: list[float], b: list[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    norm_a = math.sqrt(sum(x * x for x in a))
+    norm_b = math.sqrt(sum(y * y for y in b))
+    return dot / (norm_a * norm_b + 1e-9)
 
 
 def retrieve_context(query: str, file_id: str | None = None, top_k: int = 5) -> str:
@@ -127,14 +154,12 @@ def retrieve_context(query: str, file_id: str | None = None, top_k: int = 5) -> 
         return ""
 
     pool = [c for c in vector_index if c["file_id"] == file_id] if file_id else vector_index
+    pool = [c for c in pool if len(c.get("embedding", [])) == EMBEDDING_DIMS]
     if not pool:
         return ""
 
-    q_emb = embedder.encode([query], show_progress_bar=False)[0]
-    scored = [
-        (cosine_similarity(q_emb, np.array(c["embedding"])), c)
-        for c in pool
-    ]
+    q_emb = embed_texts([query])[0]
+    scored = [(cosine_similarity(q_emb, c["embedding"]), c) for c in pool]
     scored.sort(key=lambda x: x[0], reverse=True)
     top = scored[:top_k]
 
@@ -145,7 +170,7 @@ def retrieve_context(query: str, file_id: str | None = None, top_k: int = 5) -> 
 
 
 def ask_gemini(context: str, question: str) -> str:
-    client = google_genai.Client(api_key=GEMINI_API_KEY)
+    client = get_genai_client()
     prompt = (
         "You are StudyGPT, an intelligent study assistant. "
         "Use ONLY the context below to answer the question accurately and concisely. "
@@ -155,7 +180,7 @@ def ask_gemini(context: str, question: str) -> str:
         "=== ANSWER ==="
     )
     response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
+        model=LLM_MODEL,
         contents=prompt,
     )
     return (response.text or "").strip() or "No response generated."
@@ -187,7 +212,14 @@ async def upload_pdf(file: UploadFile = File(...)):
         save_path.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail="Could not extract text from PDF.")
 
-    embed_document(file_id, file.filename, pages)
+    try:
+        embed_document(file_id, file.filename, pages)
+    except HTTPException:
+        save_path.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        save_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=502, detail=f"Embedding error: {exc}") from exc
 
     return {
         "file_id": file_id,
@@ -229,21 +261,22 @@ class ChatRequest(BaseModel):
 
 @api_router.post("/chat")
 async def chat(req: ChatRequest):
-    if not GEMINI_API_KEY or GEMINI_API_KEY == "your_gemini_api_key_here":
+    if not is_gemini_configured():
         raise HTTPException(
             status_code=503,
             detail="Gemini API key not configured. Set GEMINI_API_KEY in .env",
         )
 
-    context = retrieve_context(req.question, file_id=req.file_id)
-    if not context:
-        return {
-            "answer": "I couldn't find relevant content in the uploaded documents. Please upload a PDF first.",
-            "context_used": False,
-        }
-
     try:
+        context = retrieve_context(req.question, file_id=req.file_id)
+        if not context:
+            return {
+                "answer": "I couldn't find relevant content in the uploaded documents. Please upload a PDF first.",
+                "context_used": False,
+            }
         answer = ask_gemini(context, req.question)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Gemini API error: {exc}") from exc
 
@@ -255,7 +288,7 @@ async def chat(req: ChatRequest):
 async def health():
     return {
         "status": "ok",
-        "gemini_configured": bool(GEMINI_API_KEY and GEMINI_API_KEY != "your_gemini_api_key_here"),
+        "gemini_configured": is_gemini_configured(),
         "documents_indexed": len(set(c["file_id"] for c in vector_index)),
         "total_chunks": len(vector_index),
     }
