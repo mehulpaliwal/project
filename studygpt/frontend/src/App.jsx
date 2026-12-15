@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import "./App.css";
 
-const API = "http://localhost:8000";
+const API = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
 
 function App() {
   const [documents, setDocuments] = useState([]);

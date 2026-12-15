@@ -4,7 +4,7 @@ import shutil
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import APIRouter, FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from dotenv import load_dotenv
@@ -17,11 +17,17 @@ from google import genai as google_genai
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
+IS_VERCEL = bool(os.getenv("VERCEL"))
+if IS_VERCEL:
+    os.environ.setdefault("HF_HOME", "/tmp/hf_cache")
+    os.environ.setdefault("SENTENCE_TRANSFORMERS_HOME", "/tmp/st_cache")
+
 # ─── Config ───────────────────────────────────────────────────────────────────
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-UPLOAD_DIR = BASE_DIR / "uploads"
-VECTOR_STORE_PATH = BASE_DIR / "vector_store.json"
-UPLOAD_DIR.mkdir(exist_ok=True)
+DATA_DIR = Path("/tmp/studygpt") if IS_VERCEL else BASE_DIR
+UPLOAD_DIR = DATA_DIR / "uploads"
+VECTOR_STORE_PATH = DATA_DIR / "vector_store.json"
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 # ─── Load embedding model (downloads ~90 MB on first run) ────────────────────
 print("Loading embedding model…")
@@ -156,13 +162,16 @@ def ask_gemini(context: str, question: str) -> str:
 
 
 # ─── Routes ───────────────────────────────────────────────────────────────────
+api_router = APIRouter(prefix="/api")
+
 
 @app.get("/")
+@api_router.get("/")
 async def root():
     return {"message": "StudyGPT API is running 🚀"}
 
 
-@app.post("/upload")
+@api_router.post("/upload")
 async def upload_pdf(file: UploadFile = File(...)):
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported.")
@@ -188,7 +197,7 @@ async def upload_pdf(file: UploadFile = File(...)):
     }
 
 
-@app.get("/documents")
+@api_router.get("/documents")
 async def list_documents():
     seen = {}
     for chunk in vector_index:
@@ -198,7 +207,7 @@ async def list_documents():
     return {"documents": list(seen.values())}
 
 
-@app.delete("/documents/{file_id}")
+@api_router.delete("/documents/{file_id}")
 async def delete_document(file_id: str):
     global vector_index
     before = len(vector_index)
@@ -218,7 +227,7 @@ class ChatRequest(BaseModel):
     file_id: str | None = None
 
 
-@app.post("/chat")
+@api_router.post("/chat")
 async def chat(req: ChatRequest):
     if not GEMINI_API_KEY or GEMINI_API_KEY == "your_gemini_api_key_here":
         raise HTTPException(
@@ -242,6 +251,7 @@ async def chat(req: ChatRequest):
 
 
 @app.get("/health")
+@api_router.get("/health")
 async def health():
     return {
         "status": "ok",
@@ -249,3 +259,6 @@ async def health():
         "documents_indexed": len(set(c["file_id"] for c in vector_index)),
         "total_chunks": len(vector_index),
     }
+
+
+app.include_router(api_router)
