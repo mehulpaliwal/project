@@ -18,6 +18,7 @@ load_dotenv(BASE_DIR / ".env")
 
 IS_VERCEL = bool(os.getenv("VERCEL"))
 
+
 # ─── Config ───────────────────────────────────────────────────────────────────
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 EMBEDDING_MODEL = "gemini-embedding-001"
